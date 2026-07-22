@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Mario's power-up self-check</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&family=Nunito:wght@400;600;700&display=swap" rel="stylesheet">
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+
+<style>
+  body { margin: 0; padding: 24px 16px; background: #EAF3DE; }
+  #mario-app { font-family: 'Nunito', sans-serif; color: #2b2b28; max-width: 720px; margin: 0 auto; }
+  #mario-app h1, #mario-app h2, #mario-app h3 { font-family: 'Baloo 2', sans-serif; margin: 0; }
+  #mario-app button { font-family: 'Nunito', sans-serif; cursor: pointer; border-radius: 10px; border: none; }
+  #mario-app input[type="text"], #mario-app input[type="number"] { font-family: 'Nunito', sans-serif; border-radius: 8px; }
+  .node-btn { transition: transform 0.15s ease; }
+  .node-btn:hover { transform: translateY(-3px); }
+  .coin-pop { animation: pop 0.4s ease; }
+  @keyframes pop { 0% { transform: scale(0.6); } 60% { transform: scale(1.15); } 100% { transform: scale(1); } }
+  .toggle-btn { transition: background 0.12s ease, color 0.12s ease; }
+</style>
+</head>
+<body>
+
+<div id="mario-app">
+  <div id="loading" style="text-align:center; padding: 40px 0; color:#6b6a63;">Loading self-check…</div>
+  <div id="sync-status" style="display:none; text-align:center; font-size:11px; color:#7a7a70; margin-bottom:8px;"></div>
+  <div id="app-body" style="display:none;"></div>
+</div>
+
+<script>
+(function() {
+
+  var firebaseConfig = {
+    apiKey: "AIzaSyAqNZK1eVXF08VdeIv6YPMzQ81F9Io-92E",
+    authDomain: "mario-self-check.firebaseapp.com",
+    projectId: "mario-self-check",
+    storageBucket: "mario-self-check.firebasestorage.app",
+    messagingSenderId: "242728522297",
+    appId: "G-3MRDFZZCMJ"
+  };
+  firebase.initializeApp(firebaseConfig);
+  var db = firebase.firestore();
+  var docRef = db.collection('marioSelfCheck').doc('appData');
+
+  var SKY_TOP = '#3E9BFC';
+  var SKY_BOTTOM = '#8AD1FF';
+  var GROUND = '#C88848';
+  var MARIO_RED = '#E52521';
+  var MARIO_BLUE = '#049CD8';
+  var COIN_GOLD = '#FBD000';
+  var PIPE_GREEN = '#2E9E3F';
+  var CARD_BG = '#FFFDF6';
+  var INK = '#2b2b28';
+  var MUTED = '#7a7a70';
+
+  var DEFAULT_TARGETS = [
+    { id: 't1', label: "I said kind, appropriate comments to others", core: true },
+    { id: 't2', label: "I asked before touching other people's items or bodies", core: true }
+  ];
+  var DEFAULT_PRIZES = ["Extra snack", "10 minutes of videos", "10 minutes of Roblox"];
+  var TIME_LABELS = ["0:00\u20130:30","0:30\u20131:00","1:00\u20131:30","1:30\u20132:00","2:00\u20132:30","2:30\u20133:00"];
+
+  var state = {
+    targets: DEFAULT_TARGETS.slice(),
+    prizes: DEFAULT_PRIZES.slice(),
+    session: null,
+    history: [],
+    selectedNode: 1,
+    versions: {}
+  };
+
+  function todayStr() {
+    var d = new Date();
+    return d.toISOString().slice(0,10);
+  }
+
+  function newSession() {
+    var checkins = {};
+    for (var i = 1; i <= 6; i++) checkins[i] = { answers: {}, done: false, coin: false };
+    return { date: todayStr(), checkins: checkins, goal: 5, prize: null, stars: 0, ended: false };
+  }
+
+  function coinsEarned(session) {
+    var n = 0;
+    for (var i = 1; i <= 6; i++) if (session.checkins[i].coin) n++;
+    return n;
+  }
+
+  function allDone(session) {
+    for (var i = 1; i <= 6; i++) if (!session.checkins[i].done) return false;
+    return true;
+  }
+
+  var applyingRemote = false;
+
+  function setSyncStatus(text) {
+    var el = document.getElementById('sync-status');
+    el.style.display = 'block';
+    el.textContent = text;
+  }
+
+  async function saveField(field, value) {
+    try {
+      var payload = {};
+      payload[field] = value;
+      await docRef.set(payload, { merge: true });
+      setSyncStatus('Synced just now');
+    } catch (e) {
+      console.error('Firebase save failed', field, e);
+      setSyncStatus('Could not sync \u2014 check your connection or Firebase setup');
+    }
+  }
+
+  function applyRemoteData(data) {
+    applyingRemote = true;
+    state.targets = data.targets || state.targets;
+    state.prizes = data.prizes || state.prizes;
+    state.history = data.history || state.history;
+    state.session = data.activeSession || state.session;
+    render();
+    applyingRemote = false;
+  }
+
+  async function loadAll() {
+    try {
+      var snap = await docRef.get();
+      if (snap.exists) {
+        var data = snap.data();
+        state.targets = data.targets || DEFAULT_TARGETS.slice();
+        state.prizes = data.prizes || DEFAULT_PRIZES.slice();
+        state.history = data.history || [];
+        state.session = data.activeSession || newSession();
+      } else {
+        state.targets = DEFAULT_TARGETS.slice();
+        state.prizes = DEFAULT_PRIZES.slice();
+        state.history = [];
+        state.session = newSession();
+        await docRef.set({
+          targets: state.targets,
+          prizes: state.prizes,
+          history: state.history,
+          activeSession: state.session
+        });
+      }
+      setSyncStatus('Synced just now');
+    } catch (e) {
+      console.error('Firebase load failed', e);
+      state.session = newSession();
+      setSyncStatus('Could not connect to Firebase \u2014 check firebaseConfig and Firestore rules');
+    }
+    document.getElementById('loading').style.display = 'none';
+    document.getElementById('app-body').style.display = 'block';
+    render();
+
+    docRef.onSnapshot(function(snap) {
+      if (!snap.exists || applyingRemote) return;
+      applyRemoteData(snap.data());
+    }, function(err) {
+      console.error('Firebase live sync error', err);
+      setSyncStatus('Live sync interrupted \u2014 changes will still save on this device');
+    });
+  }
+
+  function esc(s) {
+    var d = document.createElement('div');
+    d.textContent = s;
+    return d.innerHTML;
+  }
+
+  function nodeState(idx) {
+    var c = state.session.checkins[idx];
+    if (!c.done) return 'pending';
+    return c.coin ? 'coin' : 'plain';
+  }
+
+  function renderMap() {
+    var html = '<div style="display:flex; justify-content:space-between; align-items:flex-end; background:linear-gradient(180deg,' + SKY_TOP + ',' + SKY_BOTTOM + '); border-radius:14px; padding:20px 12px 14px; margin-bottom:14px;">';
+    for (var i = 1; i <= 6; i++) {
+      var st = nodeState(i);
+      var selected = state.selectedNode === i;
+      var circleColor = st === 'coin' ? COIN_GOLD : (st === 'plain' ? '#DDEFD8' : '#FFFFFF');
+      var borderColor = selected ? MARIO_RED : (st === 'coin' ? '#C79A00' : MARIO_BLUE);
+      var icon = st === 'coin' ? '\u2B50' : (st === 'plain' ? '\u2713' : String(i));
+      html += '<button class="node-btn' + (st === 'coin' ? ' coin-pop' : '') + '" data-node="' + i + '" style="display:flex; flex-direction:column; align-items:center; background:none; border:none; padding:0; flex:1;">' +
+        '<span style="width:46px; height:46px; border-radius:50%; background:' + circleColor + '; border:3px solid ' + borderColor + '; display:flex; align-items:center; justify-content:center; font-weight:800; font-size:' + (st==='coin'?'20px':'16px') + '; color:' + INK + ';">' + icon + '</span>' +
+        '<span style="font-size:11px; color:#fff; margin-top:6px; font-weight:700; text-shadow:0 1px 2px rgba(0,0,0,0.35);">' + TIME_LABELS[i-1] + '</span>' +
+        '</button>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function renderCheckinPanel() {
+    var idx = state.selectedNode;
+    var c = state.session.checkins[idx];
+    var rows = '';
+    state.targets.forEach(function(t) {
+      var ans = c.answers[t.id];
+      rows += '<div style="display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 0; border-bottom:1px solid #eee2c9;">' +
+        '<span style="font-size:14px; flex:1;">' + esc(t.label) + '</span>' +
+        '<span style="display:flex; gap:6px;">' +
+        '<button class="toggle-btn" data-target="' + t.id + '" data-val="yes" style="padding:6px 14px; font-size:13px; font-weight:700; background:' + (ans===true?PIPE_GREEN:'#eee') + '; color:' + (ans===true?'#fff':'#555') + ';">Yes</button>' +
+        '<button class="toggle-btn" data-target="' + t.id + '" data-val="no" style="padding:6px 14px; font-size:13px; font-weight:700; background:' + (ans===false?MARIO_RED:'#eee') + '; color:' + (ans===false?'#fff':'#555') + ';">No</button>' +
+        '</span></div>';
+    });
+    var allAnswered = state.targets.every(function(t) { return typeof c.answers[t.id] === 'boolean'; }) && state.targets.length > 0;
+    return '<div style="background:' + CARD_BG + '; border:2px solid ' + MARIO_BLUE + '; border-radius:14px; padding:16px 18px; margin-bottom:16px;">' +
+      '<h3 style="font-size:16px; color:' + MARIO_BLUE + '; margin-bottom:6px;">Check-in ' + idx + ' \u00b7 ' + TIME_LABELS[idx-1] + '</h3>' +
+      '<p style="font-size:12px; color:' + MUTED + '; margin:0 0 8px;">Answer Yes or No for each target, then save.</p>' +
+      rows +
+      '<button id="save-checkin" ' + (allAnswered ? '' : 'disabled') + ' style="margin-top:14px; padding:10px 20px; background:' + (allAnswered ? MARIO_RED : '#ccc') + '; color:#fff; font-weight:700; font-size:14px;">Save check-in' + (c.done ? ' (update)' : '') + '</button>' +
+      '</div>';
+  }
+
+  function renderTargetsManager() {
+    var items = state.targets.map(function(t) {
+      return '<li style="display:flex; justify-content:space-between; align-items:center; padding:6px 0; font-size:13px; border-bottom:1px solid #eee;">' +
+        '<span>' + esc(t.label) + (t.core ? ' <span style="color:' + MUTED + '; font-size:11px;">(starting target)</span>' : '') + '</span>' +
+        '<button data-remove-target="' + t.id + '" style="background:none; color:' + MARIO_RED + '; font-size:12px; padding:2px 8px;">Remove</button>' +
+        '</li>';
+    }).join('');
+    return '<div style="background:#fff; border:1px solid #e4ddc8; border-radius:14px; padding:14px 18px; margin-bottom:16px;">' +
+      '<h3 style="font-size:15px; margin-bottom:8px;">Targets being tracked</h3>' +
+      '<ul style="list-style:none; padding:0; margin:0 0 10px;">' + items + '</ul>' +
+      '<div style="display:flex; gap:8px;">' +
+      '<input id="new-target-input" type="text" placeholder="e.g. I used a calm voice" style="flex:1; padding:8px 10px; border:1px solid #ccc; font-size:13px;">' +
+      '<button id="add-target-btn" style="padding:8px 16px; background:' + PIPE_GREEN + '; color:#fff; font-weight:700; font-size:13px;">Add</button>' +
+      '</div></div>';
+  }
+
+  function renderPrizeSection() {
+    var coins = coinsEarned(state.session);
+    var goalMet = coins >= state.session.goal;
+    var prizeOpts = state.prizes.map(function(p, i) {
+      var picked = state.session.prize === p;
+      return '<label style="display:flex; align-items:center; gap:8px; padding:5px 0; font-size:13px; cursor:pointer;">' +
+        '<input type="radio" name="prize" ' + (picked ? 'checked' : '') + ' data-prize-idx="' + i + '"> ' + esc(p) +
+        '<button data-remove-prize="' + i + '" style="margin-left:auto; background:none; color:' + MARIO_RED + '; font-size:11px; padding:2px 6px;">Remove</button>' +
+        '</label>';
+    }).join('');
+    var stars = '';
+    for (var s = 1; s <= 5; s++) {
+      stars += '<span data-star="' + s + '" style="cursor:pointer; font-size:22px; color:' + (s <= state.session.stars ? COIN_GOLD : '#ddd') + ';">\u2605</span>';
+    }
+    return '<div style="background:#FFF7DC; border:2px solid ' + COIN_GOLD + '; border-radius:14px; padding:16px 18px; margin-bottom:16px;">' +
+      '<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">' +
+      '<div style="font-weight:700; font-size:15px;">\uD83E\uDE99 Coins: ' + coins + ' / 6</div>' +
+      '<div style="font-size:13px;">Goal: <input id="goal-input" type="number" min="0" max="6" value="' + state.session.goal + '" style="width:44px; padding:4px; border:1px solid #ccc; text-align:center;"> \u2014 ' +
+      (goalMet ? '<span style="color:' + PIPE_GREEN + '; font-weight:700;">met!</span>' : '<span style="color:' + MUTED + ';">not yet</span>') + '</div>' +
+      '</div>' +
+      '<h3 style="font-size:14px; margin-bottom:6px;">Today\'s power-up prize</h3>' +
+      prizeOpts +
+      '<div style="display:flex; gap:8px; margin-top:8px;">' +
+      '<input id="new-prize-input" type="text" placeholder="Add a prize option" style="flex:1; padding:8px 10px; border:1px solid #ccc; font-size:13px;">' +
+      '<button id="add-prize-btn" style="padding:8px 16px; background:' + MARIO_BLUE + '; color:#fff; font-weight:700; font-size:13px;">Add</button>' +
+      '</div>' +
+      '<div style="margin-top:12px; display:flex; align-items:center; gap:10px;">' +
+      '<span style="font-size:13px; font-weight:700;">Session rating:</span>' + stars +
+      '</div>' +
+      '<button id="end-session-btn" style="margin-top:14px; padding:10px 20px; background:' + MARIO_RED + '; color:#fff; font-weight:700; font-size:14px;">End session &amp; save</button>' +
+      '</div>';
+  }
+
+  function renderHistory() {
+    if (!state.history.length) return '';
+    var rows = state.history.slice().reverse().slice(0, 8).map(function(h) {
+      return '<div style="display:flex; justify-content:space-between; font-size:12px; padding:6px 0; border-bottom:1px solid #eee;">' +
+        '<span>' + esc(h.date) + '</span>' +
+        '<span>\uD83E\uDE99 ' + h.coins + '/6</span>' +
+        '<span>' + (h.prize ? esc(h.prize) : '\u2014') + '</span>' +
+        '<span>' + '\u2605'.repeat(h.stars) + '</span>' +
+        '</div>';
+    }).join('');
+    return '<div style="background:#fff; border:1px solid #e4ddc8; border-radius:14px; padding:14px 18px;">' +
+      '<h3 style="font-size:15px; margin-bottom:8px;">Past sessions</h3>' + rows + '</div>';
+  }
+
+  function render() {
+    var body = document.getElementById('app-body');
+    body.innerHTML =
+      '<div style="text-align:center; margin-bottom:12px;">' +
+      '<h1 style="font-size:24px; color:' + MARIO_RED + ';">Mario\'s power-up self-check</h1>' +
+      '<p style="font-size:13px; color:' + MUTED + '; margin-top:4px;">Session: ' + esc(state.session.date) + ' \u00b7 check in every 30 minutes</p>' +
+      '</div>' +
+      renderMap() +
+      renderCheckinPanel() +
+      renderTargetsManager() +
+      renderPrizeSection() +
+      renderHistory() +
+      '<div style="text-align:center; margin-top:14px;">' +
+      '<button id="new-session-btn" style="padding:8px 18px; background:#eee; color:#555; font-weight:700; font-size:13px;">Start a new session</button>' +
+      '</div>';
+
+    attachHandlers();
+  }
+
+  function attachHandlers() {
+    document.querySelectorAll('.node-btn').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        state.selectedNode = parseInt(btn.getAttribute('data-node'), 10);
+        render();
+      });
+    });
+
+    document.querySelectorAll('.toggle-btn').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        var tid = btn.getAttribute('data-target');
+        var val = btn.getAttribute('data-val') === 'yes';
+        state.session.checkins[state.selectedNode].answers[tid] = val;
+        render();
+      });
+    });
+
+    var saveBtn = document.getElementById('save-checkin');
+    if (saveBtn) saveBtn.addEventListener('click', async function() {
+      var c = state.session.checkins[state.selectedNode];
+      c.done = true;
+      c.coin = state.targets.length > 0 && state.targets.every(function(t) { return c.answers[t.id] === true; });
+      await saveField('activeSession', state.session);
+      if (state.selectedNode < 6) state.selectedNode += 1;
+      render();
+    });
+
+    var addTargetBtn = document.getElementById('add-target-btn');
+    if (addTargetBtn) addTargetBtn.addEventListener('click', async function() {
+      var input = document.getElementById('new-target-input');
+      var label = input.value.trim();
+      if (!label) return;
+      var id = 't' + Date.now();
+      state.targets.push({ id: id, label: label, core: false });
+      await saveField('targets', state.targets);
+      render();
+    });
+
+    document.querySelectorAll('[data-remove-target]').forEach(function(btn) {
+      btn.addEventListener('click', async function() {
+        var id = btn.getAttribute('data-remove-target');
+        state.targets = state.targets.filter(function(t) { return t.id !== id; });
+        await saveField('targets', state.targets);
+        render();
+      });
+    });
+
+    var addPrizeBtn = document.getElementById('add-prize-btn');
+    if (addPrizeBtn) addPrizeBtn.addEventListener('click', async function() {
+      var input = document.getElementById('new-prize-input');
+      var val = input.value.trim();
+      if (!val) return;
+      state.prizes.push(val);
+      await saveField('prizes', state.prizes);
+      render();
+    });
+
+    document.querySelectorAll('[data-remove-prize]').forEach(function(btn) {
+      btn.addEventListener('click', async function() {
+        var idx = parseInt(btn.getAttribute('data-remove-prize'), 10);
+        var removed = state.prizes[idx];
+        state.prizes.splice(idx, 1);
+        if (state.session.prize === removed) state.session.prize = null;
+        await saveField('prizes', state.prizes);
+        await saveField('activeSession', state.session);
+        render();
+      });
+    });
+
+    document.querySelectorAll('[data-prize-idx]').forEach(function(radio) {
+      radio.addEventListener('change', async function() {
+        var idx = parseInt(radio.getAttribute('data-prize-idx'), 10);
+        state.session.prize = state.prizes[idx];
+        await saveField('activeSession', state.session);
+        render();
+      });
+    });
+
+    var goalInput = document.getElementById('goal-input');
+    if (goalInput) goalInput.addEventListener('change', async function() {
+      var v = parseInt(goalInput.value, 10);
+      if (isNaN(v)) v = 4;
+      v = Math.max(0, Math.min(6, v));
+      state.session.goal = v;
+      await saveField('activeSession', state.session);
+      render();
+    });
+
+    document.querySelectorAll('[data-star]').forEach(function(star) {
+      star.addEventListener('click', async function() {
+        state.session.stars = parseInt(star.getAttribute('data-star'), 10);
+        await saveField('activeSession', state.session);
+        render();
+      });
+    });
+
+    var endBtn = document.getElementById('end-session-btn');
+    if (endBtn) endBtn.addEventListener('click', async function() {
+      state.session.ended = true;
+      var summary = {
+        date: state.session.date,
+        coins: coinsEarned(state.session),
+        prize: state.session.prize,
+        stars: state.session.stars
+      };
+      state.history.push(summary);
+      await saveField('history', state.history);
+      state.session = newSession();
+      state.selectedNode = 1;
+      await saveField('activeSession', state.session);
+      render();
+    });
+
+    var newSessionBtn = document.getElementById('new-session-btn');
+    if (newSessionBtn) newSessionBtn.addEventListener('click', async function() {
+      if (!confirm('Start a new session? Any unsaved check-ins on the current session will be archived without a prize record.')) return;
+      var coins = coinsEarned(state.session);
+      if (coins > 0 || allDone(state.session)) {
+        state.history.push({ date: state.session.date, coins: coins, prize: state.session.prize, stars: state.session.stars });
+        await saveField('history', state.history);
+      }
+      state.session = newSession();
+      state.selectedNode = 1;
+      await saveField('activeSession', state.session);
+      render();
+    });
+  }
+
+  loadAll();
+})();
+</script>
+</body>
+</html>
